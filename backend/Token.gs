@@ -1,7 +1,5 @@
-// Cole em um arquivo de script chamado Token no Apps Script.
-// O token original não deve ser publicado.
-var DEFAULT_ACCESS_TOKEN_HASH = "dfe6ef05fea7268834aa15e686c98d14f73ba38461577de2a73888625121f557";
-// Administradores extras (somente hashes). Apague um item para revogar o acesso.
+// Somente hashes SHA-256; não servem para entrar no site.
+var DEFAULT_OWNER_TOKEN_HASH = "b9a1685d8b63971185cfc1ef56b43867ad54a65afb5b802f93a9ebd6becbfb60";
 var DEFAULT_ADMIN_TOKENS = [
   {
     "name": "Admin 1",

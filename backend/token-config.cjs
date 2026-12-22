@@ -1,7 +1,5 @@
-// Hashes SHA-256. Os tokens originais não ficam nos arquivos públicos.
-// Para revogar um ADMIN, apague o item dele em adminTokens e reinicie o servidor.
+// Somente hashes SHA-256. adminTokenHash: token principal. adminTokens: criados como ADMIN na primeira execução.
 module.exports = {
-  "accessTokenHash": "dfe6ef05fea7268834aa15e686c98d14f73ba38461577de2a73888625121f557",
   "adminTokenHash": "b9a1685d8b63971185cfc1ef56b43867ad54a65afb5b802f93a9ebd6becbfb60",
   "adminTokens": [
     {
