@@ -1,0 +1,263 @@
+/* Compartilhado pelo navegador e pelo Google Apps Script (arquivo Core). */
+var ProxyPoolCore = (function () {
+  'use strict';
+
+  var MAX_INVENTORY = 10000;
+  var MAX_IMPORT = 2000;
+  var MAX_BATCH = 100;
+  var COUNTRIES = {
+    BR: 'Brasil', US: 'Estados Unidos', PT: 'Portugal', DE: 'Alemanha',
+    AR: 'Argentina', CA: 'Canadá', CL: 'Chile', ES: 'Espanha', FR: 'França',
+    GB: 'Reino Unido', IT: 'Itália', JP: 'Japão', NL: 'Países Baixos',
+    AU: 'Austrália', MX: 'México', IN: 'Índia', RU: 'Rússia', KR: 'Coreia do Sul',
+    ID: 'Indonésia', PH: 'Filipinas', TH: 'Tailândia', BD: 'Bangladesh', PA: 'Panamá',
+    SY: 'Síria', VN: 'Vietnã', CN: 'China', CO: 'Colômbia', KH: 'Camboja', PE: 'Peru',
+    KE: 'Quênia', TR: 'Turquia', UA: 'Ucrânia', VE: 'Venezuela', HK: 'Hong Kong',
+    RS: 'Sérvia', ZA: 'África do Sul', AL: 'Albânia', CM: 'Camarões', EC: 'Equador',
+    GE: 'Geórgia', GT: 'Guatemala', HN: 'Honduras', NG: 'Nigéria', PK: 'Paquistão',
+    PL: 'Polônia', DO: 'República Dominicana', AF: 'Afeganistão', AM: 'Armênia',
+    BW: 'Botsuana', IQ: 'Iraque', IR: 'Irã', LT: 'Lituânia', LY: 'Líbia', MY: 'Malásia',
+    MD: 'Moldávia', MN: 'Mongólia', RO: 'Romênia', WS: 'Samoa', TW: 'Taiwan',
+    CZ: 'Tchéquia', PS: 'Territórios palestinos', AT: 'Áustria', AZ: 'Azerbaijão', BA: 'Bósnia e Herzegovina',
+    BG: 'Bulgária', KM: 'Comores', KG: 'Quirguistão', LV: 'Letônia', ME: 'Montenegro', NE: 'Níger',
+    SG: 'Singapura', SE: 'Suécia', CH: 'Suíça', ZZ: 'Não identificado'
+  };
+
+  function fail(code, message) {
+    var error = new Error(message);
+    error.code = code;
+    throw error;
+  }
+
+  function normalize(value) {
+    return String(value || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function country(value) {
+    var clean = String(value || '').trim().replace(/\s+/g, ' ');
+    var aliases = { eua: 'Estados Unidos', usa: 'Estados Unidos', uk: 'Reino Unido', holanda: 'Países Baixos' };
+    if (COUNTRIES[clean.toUpperCase()]) return COUNTRIES[clean.toUpperCase()];
+    if (aliases[normalize(clean)]) return aliases[normalize(clean)];
+    var known = Object.keys(COUNTRIES).map(function (key) { return COUNTRIES[key]; });
+    for (var i = 0; i < known.length; i++) {
+      if (normalize(known[i]) === normalize(clean)) return known[i];
+    }
+    if (!/^[\p{L}][\p{L} .,()'-]{1,59}$/u.test(clean)) fail('VALIDATION', 'Informe um país válido, por nome ou sigla (ex.: Brasil ou BR).');
+    return clean;
+  }
+
+  function nickname(value) {
+    var nick = String(value || '').trim().replace(/\s+/g, ' ');
+    if (!/^[\p{L}\p{N}_. -]{2,32}$/u.test(nick)) fail('VALIDATION', 'O nick deve ter de 2 a 32 caracteres: letras, números, espaços, ponto, hífen ou _.');
+    return nick;
+  }
+
+  function endpoint(ip, port) {
+    var parts = String(ip).trim().split('.');
+    if (parts.length !== 4 || parts.some(function (part) { return !/^\d{1,3}$/.test(part) || Number(part) > 255; })) {
+      fail('VALIDATION', 'IP inválido. Use um endereço IPv4, como 203.0.113.10.');
+    }
+    if (!/^\d{1,5}$/.test(String(port).trim()) || Number(port) < 1 || Number(port) > 65535) fail('VALIDATION', 'A porta deve estar entre 1 e 65535.');
+    return { ip: parts.map(Number).join('.'), port: Number(port) };
+  }
+
+  function protocol(value, allowAll) {
+    var selected = String(value || (allowAll ? 'all' : 'http')).toLowerCase();
+    if (!['http', 'https', 'socks4', 'socks5'].includes(selected) && !(allowAll && selected === 'all')) fail('VALIDATION', 'Selecione um protocolo válido: HTTP, HTTPS, SOCKS4 ou SOCKS5.');
+    return selected;
+  }
+
+  function parseImport(text) {
+    if (typeof text !== 'string' || text.length > 200000) fail('VALIDATION', 'Envie um texto de até 200 KB.');
+    var lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map(function (line, index) { return { text: line.trim(), number: index + 1 }; }).filter(function (line) { return line.text && line.text[0] !== '#'; });
+    if (!lines.length) fail('VALIDATION', 'Cole pelo menos um proxy no formato ip:porta:país.');
+    if (lines.length > MAX_IMPORT) fail('VALIDATION', 'Importe no máximo ' + MAX_IMPORT + ' linhas por vez.');
+    return lines.map(function (line) {
+      try {
+        var scheme = line.text.match(/^([a-zA-Z0-9]+):\/\//);
+        var selectedProtocol = protocol(scheme ? scheme[1] : 'http');
+        var parts = (scheme ? line.text.slice(scheme[0].length) : line.text).split(':');
+        if (parts.length !== 3) fail('VALIDATION', 'Use o formato ip:porta:país.');
+        var address = endpoint(parts[0], parts[1]);
+        return { ip: address.ip, port: address.port, country: country(parts[2]), protocol: selectedProtocol, status: 'disponivel', nick: '', assignedAt: '', requestId: '', requestQuantity: 0 };
+      } catch (error) {
+        fail('VALIDATION', 'Linha ' + line.number + ': ' + error.message);
+      }
+    });
+  }
+
+  function key(proxy) { return proxy.ip + ':' + proxy.port; }
+
+  function validateInventory(proxies) {
+    if (proxies.length > MAX_INVENTORY) fail('INVENTORY', 'O limite é de ' + MAX_INVENTORY + ' proxies.');
+    var seen = Object.create(null);
+    proxies.forEach(function (proxy) {
+      var address = endpoint(proxy.ip, proxy.port);
+      if (address.ip !== proxy.ip || address.port !== proxy.port) fail('INVENTORY', 'Há um endereço fora do padrão na planilha. Use a importação do painel.');
+      if (seen[key(proxy)]) fail('INVENTORY', 'Há IP:porta duplicado na planilha. Corrija o estoque antes de retirar proxies.');
+      seen[key(proxy)] = true;
+      if (country(proxy.country) !== proxy.country) fail('INVENTORY', 'Há um país fora do padrão na planilha. Use a importação do painel.');
+      protocol(proxy.protocol);
+      if (proxy.requestProtocol) protocol(proxy.requestProtocol, true);
+      if (proxy.status !== 'disponivel' && proxy.status !== 'em_uso') fail('INVENTORY', 'Há um status inválido na planilha.');
+      if (proxy.status === 'em_uso' && (!proxy.nick || !proxy.requestId || !proxy.assignedAt || !Number.isInteger(proxy.requestQuantity) || proxy.requestQuantity < 5 || proxy.requestQuantity > MAX_BATCH || proxy.requestQuantity % 5)) fail('INVENTORY', 'Há uma reserva incompleta na planilha.');
+      if (proxy.status === 'disponivel' && (proxy.nick || proxy.requestId || proxy.assignedAt || proxy.requestQuantity || proxy.requestProtocol)) fail('INVENTORY', 'Há um proxy disponível com dados de uma reserva anterior.');
+      if (proxy.releases !== undefined && (!Array.isArray(proxy.releases) || proxy.releases.some(function (entry) { return !entry || !/^[a-zA-Z0-9_-]{16,80}$/.test(entry.requestId) || !entry.nick || !entry.releasedAt; }))) fail('INVENTORY', 'Há um histórico de devolução inválido no estoque.');
+    });
+  }
+
+  function importProxies(proxies, text) {
+    validateInventory(proxies);
+    var incoming = parseImport(text);
+    var seen = Object.create(null);
+    proxies.forEach(function (proxy) { seen[key(proxy)] = true; });
+    var added = [];
+    incoming.forEach(function (proxy) {
+      if (!seen[key(proxy)]) { seen[key(proxy)] = true; added.push(proxy); }
+    });
+    if (proxies.length + added.length > MAX_INVENTORY) fail('VALIDATION', 'O estoque pode ter no máximo ' + MAX_INVENTORY + ' proxies.');
+    return { proxies: proxies.concat(added), added: added.length, duplicates: incoming.length - added.length };
+  }
+
+  function allocate(proxies, input, now) {
+    validateInventory(proxies);
+    var nick = nickname(input.nick);
+    var selectedCountry = country(input.country);
+    var selectedProtocol = protocol(input.protocol, true);
+    var quantity = input.quantity;
+    var requestId = String(input.requestId || '');
+    if (!Number.isInteger(quantity) || quantity < 5 || quantity > MAX_BATCH || quantity % 5 !== 0) fail('VALIDATION', 'Escolha um pacote de 5 em 5, entre 5 e ' + MAX_BATCH + ' proxies.');
+    if (!/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)) fail('VALIDATION', 'O identificador do pedido é inválido.');
+    if (proxies.some(function (proxy) { return (proxy.releases || []).some(function (entry) { return entry.requestId === requestId; }); })) fail('RELEASED', 'Este pedido já teve proxies devolvidos. Consulte seu painel e faça um novo pedido se precisar de outro pacote.');
+    var existing = proxies.filter(function (proxy) { return proxy.requestId === requestId; });
+    if (existing.length) {
+      if (existing.length !== quantity || existing.some(function (proxy) { return normalize(proxy.nick) !== normalize(nick) || normalize(proxy.country) !== normalize(selectedCountry) || proxy.requestQuantity !== quantity || (proxy.requestProtocol || 'all') !== selectedProtocol; })) fail('CONFLICT', 'Este identificador já pertence a outro pedido.');
+      return { proxies: proxies, allocation: existing, repeated: true };
+    }
+    var available = proxies.filter(function (proxy) { return proxy.status === 'disponivel' && normalize(proxy.country) === normalize(selectedCountry) && (selectedProtocol === 'all' || protocol(proxy.protocol) === selectedProtocol); });
+    if (available.length < quantity) fail('INSUFFICIENT', 'Restam ' + available.length + ' proxies de ' + selectedCountry + '. Atualize o estoque e escolha outro pacote.');
+    var selected = Object.create(null);
+    available.slice(0, quantity).forEach(function (proxy) { selected[key(proxy)] = true; });
+    var updated = proxies.map(function (proxy) {
+      if (!selected[key(proxy)]) return proxy;
+      return Object.assign({}, proxy, { status: 'em_uso', nick: nick, assignedAt: now, requestId: requestId, requestQuantity: quantity, requestProtocol: selectedProtocol });
+    });
+    return { proxies: updated, allocation: updated.filter(function (proxy) { return proxy.requestId === requestId; }), repeated: false };
+  }
+
+  function summary(proxies) {
+    var countries = Object.create(null);
+    var protocols = {};
+    proxies.forEach(function (proxy) {
+      var normalizedCountry = normalize(proxy.country);
+      if (!countries[normalizedCountry]) countries[normalizedCountry] = { name: proxy.country, available: 0, inUse: 0, protocols: {} };
+      var bucket = proxy.status === 'disponivel' ? 'available' : 'inUse';
+      var selectedProtocol = protocol(proxy.protocol);
+      countries[normalizedCountry][bucket]++;
+      if (!countries[normalizedCountry].protocols[selectedProtocol]) countries[normalizedCountry].protocols[selectedProtocol] = { available: 0, inUse: 0 };
+      if (!protocols[selectedProtocol]) protocols[selectedProtocol] = { available: 0, inUse: 0 };
+      countries[normalizedCountry].protocols[selectedProtocol][bucket]++;
+      protocols[selectedProtocol][bucket]++;
+    });
+    var available = proxies.filter(function (proxy) { return proxy.status === 'disponivel'; }).length;
+    return { total: proxies.length, available: available, inUse: proxies.length - available, protocols: protocols, countries: Object.keys(countries).map(function (key) { return countries[key]; }).sort(function (a, b) { return a.name.localeCompare(b.name, 'pt-BR'); }) };
+  }
+
+  function release(proxies, input, now) {
+    validateInventory(proxies);
+    var nick = nickname(input.nick);
+    if (!Array.isArray(input.items) || !input.items.length || input.items.length > 1000) fail('VALIDATION', 'Selecione de 1 a 1000 proxies para devolver.');
+    var selected = Object.create(null);
+    var alreadyReleased = 0;
+    input.items.forEach(function (item) {
+      if (!item || typeof item !== 'object' || !/^[a-zA-Z0-9_-]{16,80}$/.test(String(item.requestId || ''))) fail('VALIDATION', 'Informe o identificador da reserva ao devolver.');
+      var address = endpoint(item.ip, item.port);
+      var addressKey = key(address);
+      if (selected[addressKey]) fail('VALIDATION', 'A seleção contém o mesmo proxy mais de uma vez.');
+      var proxy = proxies.filter(function (candidate) { return key(candidate) === addressKey; })[0];
+      if (!proxy) fail('NOT_FOUND', 'Um dos proxies selecionados não existe no estoque.');
+      var previousRelease = (proxy.releases || []).some(function (entry) { return entry.requestId === item.requestId && normalize(entry.nick) === normalize(nick); });
+      if (previousRelease) { alreadyReleased++; selected[addressKey] = 'already'; return; }
+      if (proxy.status !== 'em_uso' || proxy.requestId !== item.requestId || normalize(proxy.nick) !== normalize(nick)) fail('FORBIDDEN', 'Você só pode devolver proxies que estão em uso no seu próprio nick.');
+      selected[addressKey] = 'release';
+    });
+    var released = 0;
+    var updated = proxies.map(function (proxy) {
+      if (selected[key(proxy)] !== 'release') return proxy;
+      released++;
+      return Object.assign({}, proxy, {
+        status: 'disponivel', nick: '', assignedAt: '', requestId: '', requestQuantity: 0, requestProtocol: '',
+        releases: (proxy.releases || []).concat([{ requestId: proxy.requestId, nick: proxy.nick, releasedAt: now }])
+      });
+    });
+    return { proxies: updated, released: released, alreadyReleased: alreadyReleased };
+  }
+
+  // Liberação feita pelo administrador: vale para qualquer nick. O requestId garante que
+  // uma tela desatualizada nunca derrube a reserva de quem pegou o proxy depois.
+  function adminRelease(proxies, input, now, adminName) {
+    validateInventory(proxies);
+    if (!Array.isArray(input.items) || !input.items.length || input.items.length > 1000) fail('VALIDATION', 'Selecione de 1 a 1000 proxies para liberar.');
+    var selected = Object.create(null);
+    input.items.forEach(function (item) {
+      if (!item || typeof item !== 'object' || !/^[a-zA-Z0-9_-]{16,80}$/.test(String(item.requestId || ''))) fail('VALIDATION', 'Informe o identificador da reserva ao liberar.');
+      var addressKey = key(endpoint(item.ip, item.port));
+      if (selected[addressKey]) fail('VALIDATION', 'A seleção contém o mesmo proxy mais de uma vez.');
+      selected[addressKey] = item.requestId;
+    });
+    var released = 0;
+    var updated = proxies.map(function (proxy) {
+      if (proxy.status !== 'em_uso' || selected[key(proxy)] !== proxy.requestId) return proxy;
+      released++;
+      return Object.assign({}, proxy, {
+        status: 'disponivel', nick: '', assignedAt: '', requestId: '', requestQuantity: 0, requestProtocol: '',
+        releases: (proxy.releases || []).concat([{ requestId: proxy.requestId, nick: proxy.nick, releasedAt: now, releasedBy: adminName }])
+      });
+    });
+    return { proxies: updated, released: released, skipped: input.items.length - released };
+  }
+
+  // Todas as pessoas conhecidas: cadastros, reservas atuais e devoluções antigas.
+  function people(proxies, users) {
+    var found = Object.create(null);
+    function person(nick) {
+      var id = normalize(nick);
+      if (!found[id]) found[id] = { nick: nick, inUse: 0, returned: 0, createdAt: '', lastLoginAt: '', lastWithdrawalAt: '' };
+      return found[id];
+    }
+    (users || []).forEach(function (user) {
+      var entry = person(user.nick);
+      ['createdAt', 'lastLoginAt', 'lastWithdrawalAt'].forEach(function (field) { entry[field] = user[field] || ''; });
+    });
+    proxies.forEach(function (proxy) {
+      if (proxy.status === 'em_uso') {
+        var entry = person(proxy.nick);
+        entry.inUse++;
+        if (proxy.assignedAt > entry.lastWithdrawalAt) entry.lastWithdrawalAt = proxy.assignedAt;
+      }
+      (proxy.releases || []).forEach(function (item) { person(item.nick).returned++; });
+    });
+    return Object.keys(found).map(function (id) { return found[id]; }).sort(function (a, b) { return b.inUse - a.inUse || a.nick.localeCompare(b.nick, 'pt-BR'); });
+  }
+
+  function history(proxies, nick) {
+    if (!String(nick || '').trim()) return [];
+    var normalizedNick = normalize(nickname(nick));
+    var groups = Object.create(null);
+    proxies.filter(function (proxy) { return proxy.status === 'em_uso' && normalize(proxy.nick) === normalizedNick; }).forEach(function (proxy) {
+      if (!groups[proxy.requestId]) groups[proxy.requestId] = { requestId: proxy.requestId, nick: proxy.nick, country: proxy.country, assignedAt: proxy.assignedAt, proxies: [] };
+      groups[proxy.requestId].proxies.push(proxy);
+    });
+    return Object.keys(groups).map(function (id) { return groups[id]; }).sort(function (a, b) { return b.assignedAt.localeCompare(a.assignedAt); });
+  }
+
+  function flag(name) {
+    var normalized = normalize(name);
+    var code = Object.keys(COUNTRIES).filter(function (key) { return normalize(COUNTRIES[key]) === normalized; })[0];
+    return code && code !== 'ZZ' ? String.fromCodePoint.apply(String, code.split('').map(function (char) { return 127397 + char.charCodeAt(0); })) : '🌐';
+  }
+
+  return { parseImport: parseImport, importProxies: importProxies, allocate: allocate, release: release, adminRelease: adminRelease, people: people, validateInventory: validateInventory, summary: summary, history: history, nickname: nickname, normalize: normalize, flag: flag, key: key, protocol: protocol, maxBatch: MAX_BATCH };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = ProxyPoolCore;
