@@ -17,3 +17,4 @@
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation-duration:.01ms!important;transition:none!important}}
 
 .people-card{margin-bottom:24px}.person-detail{border-top:1px solid #e8eaf1;margin-top:18px;padding-top:18px}
+.new-tokens{background:#f7f6fd;border-radius:8px;padding:14px;margin:0 0 16px;font-size:12px}.new-tokens textarea{margin:10px 0}.tokens-scroll{max-height:340px;overflow:auto}

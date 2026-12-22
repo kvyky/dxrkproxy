@@ -187,7 +187,7 @@ var ProxyPoolCore = (function () {
       released++;
       return Object.assign({}, proxy, {
         status: 'disponivel', nick: '', assignedAt: '', requestId: '', requestQuantity: 0, requestProtocol: '',
-        releases: (proxy.releases || []).concat([{ requestId: proxy.requestId, nick: proxy.nick, releasedAt: now }])
+        releases: (proxy.releases || []).slice(-99).concat([{ requestId: proxy.requestId, nick: proxy.nick, releasedAt: now }])
       });
     });
     return { proxies: updated, released: released, alreadyReleased: alreadyReleased };
@@ -211,7 +211,7 @@ var ProxyPoolCore = (function () {
       released++;
       return Object.assign({}, proxy, {
         status: 'disponivel', nick: '', assignedAt: '', requestId: '', requestQuantity: 0, requestProtocol: '',
-        releases: (proxy.releases || []).concat([{ requestId: proxy.requestId, nick: proxy.nick, releasedAt: now, releasedBy: adminName }])
+        releases: (proxy.releases || []).slice(-99).concat([{ requestId: proxy.requestId, nick: proxy.nick, releasedAt: now, releasedBy: adminName }])
       });
     });
     return { proxies: updated, released: released, skipped: input.items.length - released };
@@ -251,13 +251,141 @@ var ProxyPoolCore = (function () {
     return Object.keys(groups).map(function (id) { return groups[id]; }).sort(function (a, b) { return b.assignedAt.localeCompare(a.assignedAt); });
   }
 
+  /* ---------- Acessos: cada token pertence a uma única pessoa ---------- */
+  var OWNER = 'Admin principal';
+  var ACTIONS = ['activate', 'logout', 'state', 'allocate', 'release', 'inventory', 'import', 'admin-release', 'tokens-create', 'token-update'];
+  var ADMIN_ACTIONS = ['inventory', 'import', 'admin-release', 'tokens-create', 'token-update'];
+
+  function newAccess(id, hint, role, tokenHash, now) {
+    return { id: id, hint: hint, role: role, tokenHash: tokenHash, sessionHash: '', nick: '', createdAt: now, usedAt: '', lastWithdrawalAt: '', revoked: false };
+  }
+
+  function seedAdmins(admins, now) {
+    return (admins || []).map(function (admin, index) { return newAccess('admin-' + (index + 1), admin.name, 'ADMIN', admin.hash, now); });
+  }
+
+  function accessLabel(entry) {
+    if (entry.revoked) return 'cancelado' + (entry.nick ? ' (era de ' + entry.nick + ')' : '');
+    if (entry.sessionHash) return 'usado por ' + entry.nick;
+    return entry.nick ? 'aguardando novo login de ' + entry.nick : 'livre';
+  }
+
+  function proxyLabel(proxy) { return proxy.status === 'em_uso' ? 'em uso por ' + proxy.nick : 'disponível'; }
+
+  function publicAccess(entry) {
+    return { id: entry.id, hint: entry.hint, role: entry.role, nick: entry.nick, usedAt: entry.usedAt, createdAt: entry.createdAt, label: accessLabel(entry), status: entry.revoked ? 'cancelado' : entry.sessionHash ? 'usado' : entry.nick ? 'aguardando' : 'livre' };
+  }
+
+  function sessionOf(entry) { return { role: entry.role, nick: entry.nick, owner: Boolean(entry.owner), since: entry.usedAt || '' }; }
+  var owner = { role: 'ADMIN', nick: OWNER, owner: true };
+
+  function secret(value) { return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : fail('AUTH', 'Entre com seu token para continuar.'); }
+
+  function activate(access, input, env) {
+    var tokenHash = env.hash(secret(input.token));
+    if (tokenHash === env.ownerHash) return owner;
+    var entry = access.filter(function (item) { return item.tokenHash === tokenHash; })[0];
+    if (!entry || entry.revoked) fail('AUTH', 'Token inválido ou cancelado. Peça outro ao administrador.');
+    if (!/^[A-Za-z0-9_-]{32,100}$/.test(String(input.sessionKey || ''))) fail('VALIDATION', 'Atualize a página e tente entrar novamente.');
+    var nick = nickname(input.nick);
+    var sessionHash = env.hash(input.sessionKey);
+    if (entry.sessionHash) {
+      // Mesma tentativa repetida depois de uma resposta perdida: confirma sem gastar nada.
+      if (entry.sessionHash === sessionHash && normalize(entry.nick) === normalize(nick)) return entry;
+      fail('TOKEN_USED', 'Este token já foi usado. Cada token vale para uma pessoa, em um navegador. Se ele é seu, peça ao administrador para liberar um novo login.');
+    }
+    if (entry.nick && normalize(entry.nick) !== normalize(nick)) fail('TOKEN_USED', 'Este token já pertence a outro nick. Use o mesmo nick do primeiro acesso.');
+    var taken = normalize(nick) === normalize(OWNER) || access.some(function (item) { return item !== entry && normalize(item.nick) === normalize(nick); });
+    if (taken) fail('NICK_TAKEN', 'Esse nick já é de outra pessoa. Escolha outro; seu token continua livre.');
+    entry.nick = entry.nick || nick;
+    entry.sessionHash = sessionHash;
+    entry.usedAt = env.now;
+    return entry;
+  }
+
+  /* Regras de todas as operações, iguais no servidor local e no Apps Script.
+     db = { proxies, access }; env = { hash, random, now, ownerHash }. O nick vem sempre do token, nunca do pedido. */
+  function operate(db, input, env) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || ACTIONS.indexOf(input.action) < 0) fail('VALIDATION', 'Operação inválida.');
+    var proxies = db.proxies, access = db.access, me;
+    var out = { proxies: proxies, access: access, proxiesChanged: false, accessChanged: false, data: null };
+    function reply(data) { data.session = sessionOf(me); data.summary = summary(out.proxies); out.data = data; return out; }
+    function save(updated) { out.proxies = updated; out.proxiesChanged = true; }
+
+    if (input.action === 'activate') {
+      me = activate(access, input, env);
+      out.accessChanged = !me.owner;
+      return reply({ history: history(proxies, me.nick) });
+    }
+    var keyHash = env.hash(secret(input.accessKey));
+    me = keyHash === env.ownerHash ? owner : access.filter(function (item) { return item.sessionHash && item.sessionHash === keyHash && !item.revoked; })[0];
+    if (!me) fail('AUTH', 'Seu acesso foi encerrado. Entre novamente com seu token.');
+    if (ADMIN_ACTIONS.indexOf(input.action) >= 0 && me.role !== 'ADMIN') fail('FORBIDDEN', 'Somente administradores podem fazer isso.');
+
+    if (input.action === 'state') return reply({ history: history(proxies, me.nick) });
+    if (input.action === 'logout') {
+      if (!me.owner) { me.sessionHash = ''; out.accessChanged = true; }
+      out.data = { done: true };
+      return out;
+    }
+    if (input.action === 'allocate') {
+      var allocated = allocate(proxies, { nick: me.nick, country: input.country, protocol: input.protocol, quantity: input.quantity, requestId: input.requestId }, env.now);
+      if (!allocated.repeated) {
+        save(allocated.proxies);
+        if (!me.owner) { me.lastWithdrawalAt = env.now; out.accessChanged = true; }
+      }
+      return reply({ allocation: allocated.allocation, repeated: allocated.repeated, history: history(allocated.proxies, me.nick) });
+    }
+    if (input.action === 'release') {
+      var returned = release(proxies, { nick: me.nick, items: input.items }, env.now);
+      if (returned.released) save(returned.proxies);
+      return reply({ released: returned.released, alreadyReleased: returned.alreadyReleased, history: history(returned.proxies, me.nick) });
+    }
+    if (input.action === 'inventory') {
+      var users = access.filter(function (item) { return item.nick; }).map(function (item) { return { nick: item.nick, createdAt: item.createdAt, lastLoginAt: item.usedAt, lastWithdrawalAt: item.lastWithdrawalAt }; });
+      return reply({ proxies: proxies, people: people(proxies, users), tokens: access.map(publicAccess) });
+    }
+    if (input.action === 'import') {
+      var imported = importProxies(proxies, input.text);
+      if (imported.added) save(imported.proxies);
+      return reply({ added: imported.added, duplicates: imported.duplicates });
+    }
+    if (input.action === 'admin-release') {
+      var freed = adminRelease(proxies, input, env.now, me.nick);
+      if (freed.released) save(freed.proxies);
+      return reply({ released: freed.released, skipped: freed.skipped });
+    }
+    if (input.action === 'tokens-create') {
+      var role = input.role === 'ADMIN' ? 'ADMIN' : 'USER';
+      if (role === 'ADMIN' && !me.owner) fail('FORBIDDEN', 'Só o administrador principal cria outros administradores.');
+      if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 50) fail('VALIDATION', 'Crie de 1 a 50 tokens por vez.');
+      if (access.length + input.quantity > 2000) fail('VALIDATION', 'O limite é de 2000 tokens.');
+      var created = [];
+      for (var i = 0; i < input.quantity; i++) {
+        var token = (role === 'ADMIN' ? 'dxrk_admin_' : 'dxrk_') + env.random();
+        access.push(newAccess(env.random().slice(0, 20), '…' + token.slice(-6), role, env.hash(token), env.now));
+        created.push(token);
+      }
+      out.accessChanged = true;
+      return reply({ created: created, tokens: access.map(publicAccess) });
+    }
+    var target = access.filter(function (item) { return item.id === input.id; })[0];
+    if (!target) fail('NOT_FOUND', 'Token não encontrado.');
+    if (target.role === 'ADMIN' && !me.owner) fail('FORBIDDEN', 'Só o administrador principal altera o acesso de outro administrador.');
+    if (input.operation === 'reset') { target.sessionHash = ''; target.revoked = false; }
+    else if (input.operation === 'revoke') { target.sessionHash = ''; target.revoked = true; }
+    else fail('VALIDATION', 'Operação de token inválida.');
+    out.accessChanged = true;
+    return reply({ tokens: access.map(publicAccess) });
+  }
+
   function flag(name) {
     var normalized = normalize(name);
     var code = Object.keys(COUNTRIES).filter(function (key) { return normalize(COUNTRIES[key]) === normalized; })[0];
     return code && code !== 'ZZ' ? String.fromCodePoint.apply(String, code.split('').map(function (char) { return 127397 + char.charCodeAt(0); })) : '🌐';
   }
 
-  return { parseImport: parseImport, importProxies: importProxies, allocate: allocate, release: release, adminRelease: adminRelease, people: people, validateInventory: validateInventory, summary: summary, history: history, nickname: nickname, normalize: normalize, flag: flag, key: key, protocol: protocol, maxBatch: MAX_BATCH };
+  return { parseImport: parseImport, importProxies: importProxies, allocate: allocate, release: release, adminRelease: adminRelease, people: people, operate: operate, seedAdmins: seedAdmins, accessLabel: accessLabel, proxyLabel: proxyLabel, validateInventory: validateInventory, summary: summary, history: history, nickname: nickname, normalize: normalize, flag: flag, key: key, protocol: protocol, maxBatch: MAX_BATCH };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = ProxyPoolCore;
