@@ -92,7 +92,8 @@
     state.epoch++;
     $('#allocation-result').hidden = true; $('#new-tokens').hidden = true; $('#new-tokens-list').value = '';
     ['#people-body', '#person-body', '#inventory-body', '#tokens-body'].forEach((selector) => { $(selector).innerHTML = ''; });
-    ['#release-feedback', '#admin-feedback', '#allocation-error', '#import-feedback'].forEach((selector) => feedback(selector, ''));
+    ['#release-feedback', '#admin-feedback', '#allocation-error', '#import-feedback', '#sync-feedback'].forEach((selector) => feedback(selector, ''));
+    clearSync();
     renderUser(); renderSummary(null); renderHistory(); navigate();
   }
 
@@ -422,7 +423,7 @@
     const start = state.inventoryPage * pageSize;
     const visible = filtered.slice(start, start + pageSize);
     $('#inventory-count').textContent = state.inventory.length;
-    $('#inventory-body').innerHTML = visible.length ? visible.map((proxy) => `<tr><td>${escape(Core.key(proxy))}</td><td><span class="protocol-tag">${escape((proxy.protocol || 'http').toUpperCase())}</span></td><td><span class="country-flag">${Core.flag(proxy.country)}</span>${escape(proxy.country)}</td><td><span class="assignment-tag ${proxy.status === 'disponivel' ? 'available' : ''}">${proxy.status === 'disponivel' ? 'Disponível' : 'Em uso por ' + escape(proxy.nick)}</span></td><td>${proxy.assignedAt ? formatDate(proxy.assignedAt) : '—'}</td><td>${proxy.status === 'em_uso' ? releaseButton(proxy) : '—'}</td></tr>`).join('') : '<tr><td colspan="6" class="empty-cell">Nenhum proxy encontrado.</td></tr>';
+    $('#inventory-body').innerHTML = visible.length ? visible.map((proxy) => `<tr><td>${escape(Core.key(proxy))}</td><td><span class="protocol-tag">${escape((proxy.protocol || 'http').toUpperCase())}</span></td><td><span class="country-flag">${Core.flag(proxy.country)}</span>${escape(proxy.country)}</td><td><span class="assignment-tag ${proxy.status === 'disponivel' ? 'available' : ''}">${proxy.status === 'disponivel' ? 'Disponível' : 'Em uso por ' + escape(proxy.nick)}</span></td><td>${proxy.assignedAt ? formatDate(proxy.assignedAt) : '—'}</td><td>${proxy.status === 'em_uso' ? releaseButton(proxy) : `<button type="button" class="text-button" data-edit-proxy="${escape(Core.key(proxy))}" aria-label="Editar ${escape(Core.key(proxy))}">Editar</button>`}</td></tr>`).join('') : '<tr><td colspan="6" class="empty-cell">Nenhum proxy encontrado.</td></tr>';
     $('#inventory-visible').textContent = filtered.length ? `${start + 1}–${Math.min(start + pageSize, filtered.length)} de ${filtered.length} proxies` : '0 proxies';
     $('#inventory-prev').disabled = state.inventoryPage === 0;
     $('#inventory-next').disabled = state.inventoryPage >= pageCount - 1;
@@ -443,6 +444,66 @@
       feedback('#import-feedback', `${result.added} ${result.added === 1 ? 'proxy adicionado' : 'proxies adicionados'}. ${result.duplicates} ${result.duplicates === 1 ? 'duplicado ignorado' : 'duplicados ignorados'} (mesmo IP:porta, mesmo que o país seja diferente).`);
       await loadInventory();
     } catch (error) { feedback('#import-feedback', error.message, true); }
+    finally { setBusy(button, false); }
+  }
+
+  const plural = (count, one, many) => `${count.toLocaleString('pt-BR')} ${count === 1 ? one : many}`;
+  function syncReport(result, done) {
+    return [
+      plural(result.added, done ? 'novo adicionado' : 'novo para adicionar', done ? 'novos adicionados' : 'novos para adicionar'),
+      plural(result.removed, done ? 'offline removido' : 'offline para remover', done ? 'offline removidos' : 'offline para remover'),
+      plural(result.fixed, done ? 'país corrigido' : 'país para corrigir', done ? 'países corrigidos' : 'países para corrigir')
+    ].join(', ') + `. ${plural(result.known, 'já estava', 'já estavam')} no estoque.` + (result.busy ? ` ${plural(result.busy, 'está em uso e não será alterado', 'estão em uso e não serão alterados')}.` : '') + ` Total: ${result.total.toLocaleString('pt-BR')}.`;
+  }
+
+  function clearSync() { state.syncText = ''; $('#sync-apply').hidden = true; $('#sync-cancel').hidden = true; }
+
+  async function previewSync(event) {
+    const file = event.target.files[0]; if (!file) return;
+    clearSync(); feedback('#sync-feedback', 'Conferindo a lista…');
+    try {
+      if (file.size > 200000) throw new Error('Envie um arquivo de até 200 KB.');
+      const text = await file.text();
+      const result = await api('sync', { text, preview: true });
+      const changes = result.added + result.removed + result.fixed;
+      feedback('#sync-feedback', (changes ? 'Prévia: ' : 'Nada para mudar. ') + syncReport(result, false));
+      if (changes) { state.syncText = text; $('#sync-apply').hidden = false; $('#sync-cancel').hidden = false; }
+    } catch (error) { feedback('#sync-feedback', error.message, true); }
+    finally { event.target.value = ''; }
+  }
+
+  async function applySync() {
+    const button = $('#sync-apply');
+    try {
+      setBusy(button, true);
+      const result = await api('sync', { text: state.syncText });
+      clearSync(); feedback('#sync-feedback', 'Pronto: ' + syncReport(result, true));
+      await loadInventory();
+    } catch (error) { feedback('#sync-feedback', error.message, true); }
+    finally { setBusy(button, false); }
+  }
+
+  function openEdit(address) {
+    const proxy = state.inventory.find((item) => Core.key(item) === address); if (!proxy) return;
+    state.editing = proxy;
+    $('#edit-title').textContent = `${proxy.protocol || 'http'}://${address}`;
+    $('#edit-country').value = proxy.country;
+    $('#country-names').innerHTML = Core.countryNames().map((name) => `<option value="${escape(name)}"></option>`).join('');
+    $('#edit-remove').textContent = 'Remover do estoque'; state.confirmRemove = false;
+    feedback('#edit-error', ''); $('#edit-dialog').showModal();
+  }
+
+  async function editProxy(operation) {
+    const button = operation === 'remove' ? $('#edit-remove') : $('#edit-save');
+    if (operation === 'remove' && !state.confirmRemove) { state.confirmRemove = true; button.textContent = 'Confirmar remoção'; return; }
+    try {
+      setBusy(button, true);
+      const { ip, port } = state.editing;
+      await api('proxy-edit', { operation, ip, port, country: $('#edit-country').value });
+      $('#edit-dialog').close();
+      toast(operation === 'remove' ? 'Proxy removido do estoque.' : 'País corrigido.');
+      await loadInventory(true);
+    } catch (error) { feedback('#edit-error', error.message, true); }
     finally { setBusy(button, false); }
   }
 
@@ -531,6 +592,13 @@
     catch (error) { feedback('#import-feedback', error.message, true); }
     finally { event.target.value = ''; }
   });
+  $('#sync-file').addEventListener('change', previewSync);
+  $('#sync-apply').addEventListener('click', applySync);
+  $('#sync-cancel').addEventListener('click', () => { clearSync(); feedback('#sync-feedback', ''); });
+  $('#edit-form').addEventListener('submit', (event) => { event.preventDefault(); editProxy('country'); });
+  $('#edit-remove').addEventListener('click', () => editProxy('remove'));
+  $('#close-edit').addEventListener('click', () => $('#edit-dialog').close());
+  $('#inventory-body').addEventListener('click', (event) => { const button = event.target.closest('[data-edit-proxy]'); if (button) openEdit(button.dataset.editProxy); });
   $('#inventory-search').addEventListener('input', () => { state.inventoryPage = 0; renderInventory(); });
   $('#inventory-status').addEventListener('change', () => { state.inventoryPage = 0; renderInventory(); });
   $('#inventory-prev').addEventListener('click', () => { state.inventoryPage--; renderInventory(); });

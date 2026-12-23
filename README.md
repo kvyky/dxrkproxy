@@ -38,6 +38,18 @@ socks4://192.0.2.30:1080:Portugal
 
 Endereços repetidos (mesmo IP e porta) são ignorados. Uma linha inválida rejeita o lote inteiro. Limites: 2.000 linhas ou 200 KB por vez e 10.000 proxies no total.
 
+## Atualizar com uma lista testada
+
+Em **Administração → Atualizar com lista testada**, envie o TXT do testador, com colunas separadas por tabulação:
+
+```text
+Proxy	Status	País
+socks5://203.0.113.10:1080	Online	Brazil
+http://198.51.100.20:8080	Offline	País não identificado
+```
+
+O site mostra uma prévia e só muda o estoque depois de **Aplicar mudanças**: adiciona os online que faltam, remove os offline do mesmo protocolo e corrige os países. Proxies em uso não são alterados. Para um proxy só, use **Editar** na lista do estoque.
+
 ## A planilha
 
 - **Proxies:** a coluna `etiqueta` mostra `disponível` ou `em uso por NICK`.

@@ -20,7 +20,23 @@ var ProxyPoolCore = (function () {
     MD: 'Moldávia', MN: 'Mongólia', RO: 'Romênia', WS: 'Samoa', TW: 'Taiwan',
     CZ: 'Tchéquia', PS: 'Territórios palestinos', AT: 'Áustria', AZ: 'Azerbaijão', BA: 'Bósnia e Herzegovina',
     BG: 'Bulgária', KM: 'Comores', KG: 'Quirguistão', LV: 'Letônia', ME: 'Montenegro', NE: 'Níger',
-    SG: 'Singapura', SE: 'Suécia', CH: 'Suíça', ZZ: 'Não identificado'
+    SG: 'Singapura', SE: 'Suécia', CH: 'Suíça', HU: 'Hungria', CY: 'Chipre', MT: 'Malta',
+    QA: 'Catar', SA: 'Arábia Saudita', UY: 'Uruguai', UG: 'Uganda', NP: 'Nepal', SB: 'Ilhas Salomão', ZZ: 'Não identificado'
+  };
+
+  // Nomes em inglês usados pelas listas de testadores de proxy.
+  var ENGLISH = {
+    'albania': 'AL', 'afghanistan': 'AF', 'argentina': 'AR', 'armenia': 'AM', 'australia': 'AU', 'austria': 'AT', 'azerbaijan': 'AZ', 'bangladesh': 'BD',
+    'bosnia and herzegovina': 'BA', 'botswana': 'BW', 'brazil': 'BR', 'bulgaria': 'BG', 'cambodia': 'KH', 'cameroon': 'CM', 'canada': 'CA', 'chile': 'CL',
+    'china': 'CN', 'colombia': 'CO', 'comoros': 'KM', 'cyprus': 'CY', 'czechia': 'CZ', 'czech republic': 'CZ', 'dominican republic': 'DO', 'ecuador':
+    'EC', 'france': 'FR', 'georgia': 'GE', 'germany': 'DE', 'guatemala': 'GT', 'honduras': 'HN', 'hong kong': 'HK', 'hungary': 'HU', 'india': 'IN',
+    'indonesia': 'ID', 'iran': 'IR', 'iraq': 'IQ', 'italy': 'IT', 'japan': 'JP', 'kenya': 'KE', 'kyrgyzstan': 'KG', 'latvia': 'LV', 'libya': 'LY',
+    'lithuania': 'LT', 'malaysia': 'MY', 'malta': 'MT', 'mexico': 'MX', 'moldova': 'MD', 'mongolia': 'MN', 'montenegro': 'ME', 'nepal': 'NP',
+    'netherlands': 'NL', 'niger': 'NE', 'nigeria': 'NG', 'pakistan': 'PK', 'palestine': 'PS', 'panama': 'PA', 'peru': 'PE', 'philippines': 'PH', 'poland':
+    'PL', 'portugal': 'PT', 'qatar': 'QA', 'romania': 'RO', 'russian federation': 'RU', 'russia': 'RU', 'samoa': 'WS', 'saudi arabia': 'SA', 'serbia':
+    'RS', 'singapore': 'SG', 'solomon islands': 'SB', 'south africa': 'ZA', 'south korea': 'KR', 'spain': 'ES', 'sweden': 'SE', 'switzerland': 'CH',
+    'syrian arab republic': 'SY', 'syria': 'SY', 'taiwan': 'TW', 'thailand': 'TH', 'turkey': 'TR', 'uganda': 'UG', 'ukraine': 'UA', 'united kingdom':
+    'GB', 'united states': 'US', 'uruguay': 'UY', 'venezuela': 'VE', 'vietnam': 'VN', 'pais nao identificado': 'ZZ'
   };
 
   function fail(code, message) {
@@ -38,6 +54,7 @@ var ProxyPoolCore = (function () {
     var aliases = { eua: 'Estados Unidos', usa: 'Estados Unidos', uk: 'Reino Unido', holanda: 'Países Baixos' };
     if (COUNTRIES[clean.toUpperCase()]) return COUNTRIES[clean.toUpperCase()];
     if (aliases[normalize(clean)]) return aliases[normalize(clean)];
+    if (ENGLISH[normalize(clean)]) return COUNTRIES[ENGLISH[normalize(clean)]];
     var known = Object.keys(COUNTRIES).map(function (key) { return COUNTRIES[key]; });
     for (var i = 0; i < known.length; i++) {
       if (normalize(known[i]) === normalize(clean)) return known[i];
@@ -217,6 +234,64 @@ var ProxyPoolCore = (function () {
     return { proxies: updated, released: released, skipped: input.items.length - released };
   }
 
+  // Lista de testador: protocolo://ip:porta, Online/Offline e país, separados por tabulação.
+  // Adiciona os online, remove os offline do mesmo protocolo e corrige países. Nunca mexe em proxy em uso.
+  function syncList(proxies, text) {
+    validateInventory(proxies);
+    if (typeof text !== 'string' || text.length > 200000) fail('VALIDATION', 'Envie uma lista de até 200 KB.');
+    var online = Object.create(null), offline = Object.create(null), order = [];
+    text.replace(/^\uFEFF/, '').split(/\r?\n/).forEach(function (line, index) {
+      if (!line.trim()) return;
+      var cells = line.split('\t').map(function (cell) { return cell.trim(); });
+      if (index === 0 && !/\d/.test(cells[0])) return; // cabeçalho
+      try {
+        var match = cells[0].match(/^([a-zA-Z0-9]+):\/\/([\d.]+):(\d+)$/);
+        var status = normalize(cells[1]);
+        if (!match || (status !== 'online' && status !== 'offline')) fail('VALIDATION', 'use protocolo://ip:porta, Online ou Offline e o país, separados por tabulação.');
+        var address = endpoint(match[2], match[3]);
+        var type = protocol(match[1]);
+        var id = type + '://' + key(address);
+        if (status === 'offline') { offline[id] = true; return; }
+        if (!online[id]) order.push(id);
+        online[id] = { ip: address.ip, port: address.port, protocol: type, country: country(cells[2] || 'ZZ') };
+      } catch (error) { fail('VALIDATION', 'Linha ' + (index + 1) + ': ' + error.message); }
+    });
+    if (!order.length && !Object.keys(offline).length) fail('VALIDATION', 'A lista está vazia.');
+    var result = { added: 0, removed: 0, fixed: 0, busy: 0, known: 0 }, seen = Object.create(null), updated = [];
+    proxies.forEach(function (proxy) {
+      var id = protocol(proxy.protocol) + '://' + key(proxy), tested = online[id];
+      var remove = !tested && offline[id], fix = tested && tested.country !== COUNTRIES.ZZ && tested.country !== proxy.country;
+      seen[key(proxy)] = true;
+      if ((remove || fix) && proxy.status === 'em_uso') { result.busy++; updated.push(proxy); return; }
+      if (remove) { result.removed++; return; }
+      if (fix) { result.fixed++; updated.push(Object.assign({}, proxy, { country: tested.country, countryCode: '' })); return; }
+      updated.push(proxy);
+    });
+    order.forEach(function (id) {
+      var proxy = online[id];
+      if (seen[key(proxy)]) { result.known++; return; }
+      seen[key(proxy)] = true;
+      result.added++;
+      updated.push(Object.assign(proxy, { status: 'disponivel', nick: '', assignedAt: '', requestId: '', requestQuantity: 0 }));
+    });
+    if (updated.length > MAX_INVENTORY) fail('VALIDATION', 'O estoque pode ter no máximo ' + MAX_INVENTORY + ' proxies.');
+    result.proxies = updated;
+    return result;
+  }
+
+  // Remove um proxy ou corrige o país dele. Se estiver em uso, precisa ser liberado antes.
+  function editProxy(proxies, input) {
+    validateInventory(proxies);
+    var id = key(endpoint(input.ip, input.port));
+    var target = proxies.filter(function (proxy) { return key(proxy) === id; })[0];
+    if (!target) fail('NOT_FOUND', 'Esse proxy não está mais no estoque.');
+    if (target.status === 'em_uso') fail('CONFLICT', 'Esse proxy está em uso por ' + target.nick + '. Deixe disponível antes de alterar.');
+    if (input.operation === 'remove') return proxies.filter(function (proxy) { return proxy !== target; });
+    if (input.operation !== 'country') fail('VALIDATION', 'Operação de proxy inválida.');
+    var selected = country(input.country);
+    return proxies.map(function (proxy) { return proxy === target ? Object.assign({}, proxy, { country: selected, countryCode: '' }) : proxy; });
+  }
+
   // Todas as pessoas conhecidas: cadastros, reservas atuais e devoluções antigas.
   function people(proxies, users) {
     var found = Object.create(null);
@@ -253,8 +328,8 @@ var ProxyPoolCore = (function () {
 
   /* ---------- Acessos: cada token pertence a uma única pessoa ---------- */
   var OWNER = 'Admin principal';
-  var ACTIONS = ['activate', 'logout', 'state', 'allocate', 'release', 'inventory', 'import', 'admin-release', 'tokens-create', 'token-update'];
-  var ADMIN_ACTIONS = ['inventory', 'import', 'admin-release', 'tokens-create', 'token-update'];
+  var ACTIONS = ['activate', 'logout', 'state', 'allocate', 'release', 'inventory', 'import', 'admin-release', 'tokens-create', 'token-update', 'sync', 'proxy-edit'];
+  var ADMIN_ACTIONS = ['inventory', 'import', 'admin-release', 'tokens-create', 'token-update', 'sync', 'proxy-edit'];
 
   function newAccess(id, hint, role, tokenHash, now) {
     return { id: id, hint: hint, role: role, tokenHash: tokenHash, sessionHash: '', nick: '', createdAt: now, usedAt: '', lastWithdrawalAt: '', revoked: false };
@@ -350,6 +425,12 @@ var ProxyPoolCore = (function () {
       if (imported.added) save(imported.proxies);
       return reply({ added: imported.added, duplicates: imported.duplicates });
     }
+    if (input.action === 'sync') {
+      var synced = syncList(proxies, input.text);
+      if (!input.preview && (synced.added || synced.removed || synced.fixed)) save(synced.proxies);
+      return reply({ added: synced.added, removed: synced.removed, fixed: synced.fixed, busy: synced.busy, known: synced.known, total: synced.proxies.length });
+    }
+    if (input.action === 'proxy-edit') { save(editProxy(proxies, input)); return reply({}); }
     if (input.action === 'admin-release') {
       var freed = adminRelease(proxies, input, env.now, me.nick);
       if (freed.released) save(freed.proxies);
@@ -379,13 +460,15 @@ var ProxyPoolCore = (function () {
     return reply({ tokens: access.map(publicAccess) });
   }
 
+  function countryNames() { return Object.keys(COUNTRIES).map(function (code) { return COUNTRIES[code]; }).sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); }); }
+
   function flag(name) {
     var normalized = normalize(name);
     var code = Object.keys(COUNTRIES).filter(function (key) { return normalize(COUNTRIES[key]) === normalized; })[0];
     return code && code !== 'ZZ' ? String.fromCodePoint.apply(String, code.split('').map(function (char) { return 127397 + char.charCodeAt(0); })) : '🌐';
   }
 
-  return { parseImport: parseImport, importProxies: importProxies, allocate: allocate, release: release, adminRelease: adminRelease, people: people, operate: operate, seedAdmins: seedAdmins, accessLabel: accessLabel, proxyLabel: proxyLabel, validateInventory: validateInventory, summary: summary, history: history, nickname: nickname, normalize: normalize, flag: flag, key: key, protocol: protocol, maxBatch: MAX_BATCH };
+  return { parseImport: parseImport, importProxies: importProxies, allocate: allocate, release: release, adminRelease: adminRelease, people: people, operate: operate, syncList: syncList, countryNames: countryNames, seedAdmins: seedAdmins, accessLabel: accessLabel, proxyLabel: proxyLabel, validateInventory: validateInventory, summary: summary, history: history, nickname: nickname, normalize: normalize, flag: flag, key: key, protocol: protocol, maxBatch: MAX_BATCH };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = ProxyPoolCore;
