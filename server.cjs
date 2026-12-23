@@ -57,7 +57,7 @@ function createApp(options = {}) {
     });
   }
 
-  const assets = { '/': ['index.html', 'text/html'], '/index.html': ['index.html', 'text/html'], '/styles.css': ['styles.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/core.js': ['core.js', 'text/javascript'] };
+  const assets = { '/': ['index.html', 'text/html'], '/index.html': ['index.html', 'text/html'], '/styles.css': ['styles.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/checker-page.js': ['checker-page.js', 'text/javascript'], '/core.js': ['core.js', 'text/javascript'] };
   const server = http.createServer((request, response) => {
     const send = (status, payload, type = 'application/json') => {
       response.writeHead(status, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });

@@ -93,7 +93,7 @@
     $('#allocation-result').hidden = true; $('#new-tokens').hidden = true; $('#new-tokens-list').value = '';
     ['#people-body', '#person-body', '#inventory-body', '#tokens-body'].forEach((selector) => { $(selector).innerHTML = ''; });
     ['#release-feedback', '#admin-feedback', '#allocation-error', '#import-feedback', '#sync-feedback'].forEach((selector) => feedback(selector, ''));
-    clearSync();
+    clearSync(); checker.reset();
     renderUser(); renderSummary(null); renderHistory(); navigate();
   }
 
@@ -125,7 +125,7 @@
       $('#login-dialog').close();
       renderSummary(result.summary); renderHistory();
       toast(`Bem-vindo, ${state.user.nick}. Seu login fica salvo neste navegador.`);
-      if (isAdmin()) { if (state.page === 'admin') navigate(); else location.hash = 'admin'; }
+      if (isAdmin()) { if (['#admin', '#testar'].includes(location.hash)) navigate(); else location.hash = 'admin'; }
     } catch (error) { feedback('#login-error', error.message, true); }
     finally { setBusy(button, false); }
   }
@@ -149,7 +149,7 @@
     $('#topbar-nick').textContent = user?.nick || 'Seu espaço';
     $('#user-avatar').textContent = user ? user.nick.slice(0, 1).toUpperCase() : '?';
     $('#nick').value = user?.nick || '';
-    $('.nav-item[data-page="admin"]').hidden = !isAdmin();
+    document.querySelectorAll('.nav-item[data-admin]').forEach((element) => { element.hidden = !isAdmin(); });
     $('#token-role-field').hidden = !user?.owner;
     updateAllocationButton();
   }
@@ -522,17 +522,18 @@
 
   function navigate() {
     const page = location.hash.slice(1);
-    state.page = page === 'pacotes' || (page === 'admin' && isAdmin()) ? page : 'retirar';
+    state.page = page === 'pacotes' || (['admin', 'testar'].includes(page) && isAdmin()) ? page : 'retirar';
     document.querySelectorAll('.page').forEach((element) => { element.hidden = element.id !== 'page-' + state.page; });
     document.querySelectorAll('[data-page]').forEach((element) => {
       const active = element.dataset.page === state.page;
       element.classList.toggle('active', active);
       if (active) element.setAttribute('aria-current', 'page'); else element.removeAttribute('aria-current');
     });
-    const names = { retirar: 'Retirar proxies', pacotes: 'Meu painel', admin: 'Administração' };
+    const names = { retirar: 'Retirar proxies', pacotes: 'Meu painel', admin: 'Administração', testar: 'Testar proxies' };
     $('#breadcrumb-page').textContent = names[state.page];
     document.title = names[state.page] + ' · ' + (config.groupName || 'dxrkProxy');
     if (state.page === 'pacotes') refresh().catch((error) => toast(error.message, true));
+    if (state.page === 'testar') checker.open();
     if (state.page === 'admin') loadInventory().catch((error) => toast(error.message, true));
   }
 
@@ -611,6 +612,7 @@
   window.addEventListener('storage', (event) => { if (event.key === 'pc.session' && (parse(event.newValue)?.key || '') !== state.key) location.reload(); });
   setInterval(() => { if (!document.hidden && isConnected() && !state.loading) refresh().catch(() => {}); }, 60000);
 
+  const checker = window.DxrkChecker({ Core, $, api, escape, icon, setBusy, feedback, toast, download, isAdmin, getInventory: () => state.inventory, reloadInventory: () => loadInventory(true) });
   $('#protocol').value = state.pending?.protocol || 'all';
   renderUser(); renderSummary(null); renderHistory(); navigate();
   if (state.pending) feedback('#allocation-error', 'Existe um pedido aguardando confirmação. Use “Recuperar meu pedido” para consultar a mesma reserva.', true);

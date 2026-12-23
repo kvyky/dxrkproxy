@@ -38,6 +38,16 @@ socks4://192.0.2.30:1080:Portugal
 
 Endereços repetidos (mesmo IP e porta) são ignorados. Uma linha inválida rejeita o lote inteiro. Limites: 2.000 linhas ou 200 KB por vez e 10.000 proxies no total.
 
+## Testar proxies
+
+A página **Testar proxies** (só para ADMIN) manda as online para o estoque, no país e protocolo certos, e descarta as offline. O teste roda no computador do administrador, porque um site não consegue abrir conexões por proxy.
+
+1. Dê dois cliques em `checker/iniciar.bat` e deixe a janela aberta (precisa do Python 3).
+2. No site, abra **Testar proxies**. Se o navegador pedir acesso a este computador, permita.
+3. Cole a lista ou abra um TXT e clique em **Testar lista**. **Testar o estoque atual** confere o que já está disponível.
+
+Uma proxy do estoque só é removida se falhar duas vezes e a internet do computador estiver funcionando. Proxies em uso não mudam. Linhas com usuário e senha são ignoradas. O programa atende só este computador e só aceita pedidos deste site; se o endereço do site mudar, ajuste `SITE_ORIGINS` em `checker/app.py`.
+
 ## Atualizar com uma lista testada
 
 Em **Administração → Atualizar com lista testada**, envie o TXT do testador, com colunas separadas por tabulação:
