@@ -55,3 +55,33 @@ test('dono pode criar outro ADMIN', async ({ page }) => {
     await expect(page.locator('#new-tokens-list')).toHaveValue(/^dxrk_admin_/);
   } finally { await site.close(); }
 });
+
+test('ADMIN aplica lista testada com prévia, corrige país e remove proxy', async ({ page }) => {
+  const site = await start();
+  const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+  try {
+    await page.goto(site.base);
+    await login(page, 'chefe', site.ADMIN);
+    await expect(page.locator('#inventory-count')).toHaveText('30');
+    const text = 'Proxy\tStatus\tPaís\nsocks5://203.0.113.1:1080\tOffline\tPaís não identificado\nsocks5://203.0.113.2:1080\tOnline\tGermany\nhttp://192.0.2.90:80\tOnline\tNepal\nhttp://192.0.2.91:80\tOnline\tNepal';
+    await page.locator('#sync-file').setInputFiles({ name: 'lista.txt', mimeType: 'text/plain', buffer: Buffer.from(text) });
+    await expect(page.locator('#sync-feedback')).toContainText('Prévia: 2 novos para adicionar, 1 offline para remover, 1 país para corrigir');
+    await expect(page.locator('#inventory-count')).toHaveText('30');
+    await page.locator('#sync-apply').click();
+    await expect(page.locator('#inventory-count')).toHaveText('31');
+    await expect(page.locator('#sync-apply')).toBeHidden();
+    await page.locator('#inventory-search').fill('203.0.113.2:');
+    await expect(page.locator('#inventory-body tr')).toContainText('Alemanha');
+    await page.locator('[data-edit-proxy]').click();
+    await page.locator('#edit-country').fill('Brasil');
+    await page.locator('#edit-save').click();
+    await expect(page.locator('#inventory-body tr')).toContainText('Brasil');
+    await page.locator('[data-edit-proxy]').click();
+    await page.locator('#edit-remove').click();
+    await expect(page.locator('#edit-remove')).toHaveText('Confirmar remoção');
+    await page.locator('#edit-remove').click();
+    await expect(page.locator('#inventory-count')).toHaveText('30');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  } finally { await site.close(); }
+});
