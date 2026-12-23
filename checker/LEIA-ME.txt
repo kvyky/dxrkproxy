@@ -1,0 +1,13 @@
+TESTADOR DE PROXIES DO DXRKPROXY
+
+1. Instale o Python 3 (https://www.python.org/downloads/), se ainda nao tiver.
+2. Abra iniciar.bat com dois cliques e deixe a janela aberta.
+3. O site abre na pagina "Testar proxies". Entre com seu token ADMIN.
+4. Se o Chrome pedir acesso a dispositivos ou apps neste computador, clique em Permitir.
+5. Cole a lista ou envie o TXT e clique em "Testar".
+
+As online vao para o estoque, no pais e protocolo certos. As offline sao descartadas.
+Para encerrar, feche a janela do iniciar.bat.
+
+A pagina antiga continua em http://127.0.0.1:5000, sem ligacao com o estoque.
+Os testes usam a sua internet: api.ipify.org, ipwho.is e api.country.is.

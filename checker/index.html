@@ -1,0 +1,417 @@
+﻿<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Proxy Checker</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { background: #101218; color: #e8eaf0; font: 16px system-ui; margin: 0; }
+    main { max-width: 1250px; margin: 45px auto; padding: 0 22px; }
+    h1 { font-size: 32px; margin-bottom: 4px; }
+    p { color: #969eae; }
+    section, .stats > div { background: #191d27; border: 1px solid #303645; border-radius: 12px; padding: 20px; margin: 16px 0; }
+    .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; }
+    .stats b { display: block; font-size: 30px; margin-top: 8px; }
+    textarea, select, button { font: inherit; color: inherit; background: #101218; border: 1px solid #3a4253; border-radius: 8px; padding: 12px; }
+    textarea { width: 100%; min-height: 190px; resize: vertical; }
+    select { max-width: 100%; appearance: none; padding-right: 36px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%239aa4b8' stroke-width='2'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
+    button { cursor: pointer; background: #344bd0; border: 0; font-weight: 600; }
+    button:disabled { opacity: .45; cursor: default; }
+    button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #94a1ff; outline-offset: 3px; }
+    .actions, .filters, .pagination { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+    .filter { display: flex; flex-direction: column; gap: 6px; }
+    .filter label { color: #9aa4b8; font-size: 14px; }
+    input[type="file"] { max-width: 100%; font: inherit; }
+    .green { color: #62d9a0; }
+    .yellow { color: #f0c879; }
+    .red { color: #ff8290; }
+    .input-meta { margin-top: 8px; }
+    .results-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tabs button, .secondary { background: transparent; border: 1px solid #3a4253; color: #b4bdd0; }
+    .tabs button[aria-selected="true"] { background: #344bd0; border-color: #7385ff; color: #fff; }
+    .table { overflow: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    td, th { padding: 13px 9px; border-bottom: 1px solid #303645; white-space: nowrap; }
+    th { color: #9aa4b8; }
+    .empty { color: #9aa4b8; text-align: center; padding: 30px 9px; white-space: normal; }
+    .pagination { justify-content: flex-end; }
+    progress { width: 100%; margin-top: 16px; accent-color: #7385ff; }
+    small { color: #9aa4b8; font-size: 14px; }
+    @media (max-width: 900px) { .stats { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 600px) {
+      main { margin: 24px auto; padding: 0 12px; }
+      section, .stats > div { padding: 14px; }
+      .stats { gap: 6px; }
+      .stats > div { margin: 4px 0; }
+      .stats b { font-size: 26px; }
+      .filters, .filter { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Proxy Checker</h1>
+  <p>Diagnóstico local de conectividade e IP de saída.</p>
+  <div class="stats">
+    <div>Total<b id="total">0</b></div>
+    <div>Online<b class="green" id="online">0</b></div>
+    <div>Offline<b class="red" id="offline">0</b></div>
+    <div>Bom<b class="green" id="good">0</b></div>
+    <div>Médio<b class="yellow" id="medium">0</b></div>
+    <div>Ruim<b class="red" id="bad">0</b></div>
+  </div>
+  <section>
+    <label for="proxies">Lista de proxies</label>
+    <p id="input-help"><small>Uma por linha: IP:PORTA, IP:PORTA:USUÁRIO:SENHA ou protocolo://usuário:senha@host:porta. Sem limite de texto ou quantidade de proxies no aplicativo. Duplicadas são testadas uma vez.</small></p>
+    <textarea id="proxies" placeholder="127.0.0.1:8080" aria-describedby="input-help input-count" spellcheck="false"></textarea>
+    <div class="input-meta"><small id="input-count">0 proxies · sem limite</small></div>
+    <div class="actions">
+      <select id="protocol" aria-label="Protocolo padrão">
+        <option>http</option><option>https</option><option>socks4</option><option>socks5</option><option>socks5h</option>
+      </select>
+      <button id="start">Testar proxies</button>
+      <button id="export" disabled>Baixar online filtradas</button>
+      <button id="copy" disabled>Copiar online filtradas (IP:PORTA)</button>
+      <input type="file" id="file" accept=".txt" aria-label="Importar TXT">
+    </div>
+    <p id="copy-message" role="status" hidden></p>
+    <progress id="progress" value="0" max="1" aria-label="Progresso do teste"></progress>
+    <p id="message" role="status">Aguardando teste.</p>
+  </section>
+  <section>
+    <div class="results-toolbar">
+      <div class="tabs" role="tablist" aria-label="Filtrar resultados">
+        <button id="tab-all" role="tab" aria-selected="true" aria-controls="results-panel">Todas (<span id="all-count">0</span>)</button>
+        <button id="tab-online" role="tab" aria-selected="false" aria-controls="results-panel" tabindex="-1">Online (<span id="online-count">0</span>)</button>
+        <button id="tab-offline" role="tab" aria-selected="false" aria-controls="results-panel" tabindex="-1">Offline (<span id="offline-count">0</span>)</button>
+      </div>
+      <button id="download-filtered" disabled>Baixar lista filtrada (TXT)</button>
+      <div class="filters">
+        <div class="filter">
+          <label for="filter-country">Listar por país</label>
+          <select id="filter-country"><option value="">Todos os países (0)</option></select>
+        </div>
+        <div class="filter">
+          <label for="filter-quality">Qualidade</label>
+          <select id="filter-quality">
+            <option value="">Todas as qualidades</option>
+            <option value="Bom">Bom</option>
+            <option value="Médio">Médio</option>
+            <option value="Ruim">Ruim</option>
+          </select>
+        </div>
+        <div class="filter">
+          <label for="sort-country">Ordenação</label>
+          <select id="sort-country">
+            <option value="asc">País (A–Z)</option>
+            <option value="desc">País (Z–A)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <p><small>Qualidade pela latência: <span class="green">Bom até 1.000 ms</span> · <span class="yellow">Médio de 1.001 a 3.000 ms</span> · <span class="red">Ruim acima de 3.000 ms ou offline</span>. O país corresponde ao IP de saída.</small></p>
+    <p id="visible-count" role="status">0 resultados</p>
+    <div id="results-panel" class="table" role="tabpanel" aria-labelledby="tab-all" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">Proxy</th><th scope="col">Status</th><th scope="col">Qualidade</th><th scope="col">IP de saída</th><th scope="col" id="country-heading" aria-sort="ascending">País</th><th scope="col">Cidade</th><th scope="col">Latência</th></tr></thead>
+        <tbody id="results"><tr><td colspan="7" class="empty">Os resultados aparecerão aqui.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="pagination">
+      <small id="page-info">Página 1 de 1</small>
+      <button id="previous-page" class="secondary" disabled>Anterior</button>
+      <button id="next-page" class="secondary" disabled>Próxima</button>
+    </div>
+    <p><small>A tabela exibe 100 resultados por página. Os arquivos TXT incluem proxy, status e país em colunas separadas por tabulação, com todos os resultados dos filtros selecionados, de todas as páginas. Você pode baixar resultados parciais durante o teste.</small></p>
+  </section>
+  <small>Testes via api.ipify.org; localização aproximada via ipwho.is. Use apenas proxies autorizadas.</small>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const BATCH_SIZE = 8;
+  const PAGE_SIZE = 100;
+  const tabs = ['all', 'online', 'offline'];
+  const collator = new Intl.Collator('pt-BR', { sensitivity: 'base', numeric: true });
+  const formatNumber = value => value.toLocaleString('pt-BR');
+  let results = [];
+  let activeTab = 'all';
+  let running = false;
+  let page = 1;
+  let countTimer;
+
+  function readInput() {
+    const lines = $('proxies').value.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
+    const unique = [...new Set(lines)];
+    const duplicates = lines.length - unique.length;
+    $('input-count').textContent = `${formatNumber(unique.length)} proxies · sem limite` +
+      (duplicates ? ` · ${formatNumber(duplicates)} duplicadas ignoradas` : '');
+    return unique;
+  }
+
+  $('proxies').addEventListener('input', () => {
+    clearTimeout(countTimer);
+    countTimer = setTimeout(readInput, 150);
+  });
+  $('file').onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+      $('proxies').value = await file.text();
+      readInput();
+    } catch {
+      $('message').textContent = 'Não foi possível ler o arquivo TXT.';
+    } finally {
+      event.target.value = '';
+    }
+  };
+
+  function countryOf(result) {
+    return result.country && result.country !== '—' ? result.country : '—';
+  }
+
+  function compareCountries(a, b) {
+    const countryA = countryOf(a);
+    const countryB = countryOf(b);
+    if ((countryA === '—') !== (countryB === '—')) return countryA === '—' ? 1 : -1;
+    const direction = $('sort-country').value === 'desc' ? -1 : 1;
+    return direction * collator.compare(countryA, countryB) || collator.compare(a.proxy, b.proxy);
+  }
+
+  function filteredResults() {
+    const country = $('filter-country').value;
+    const quality = $('filter-quality').value;
+    return results.filter(result =>
+      (activeTab === 'all' || result.status === (activeTab === 'online' ? 'Online' : 'Offline')) &&
+      (!country || countryOf(result) === country) &&
+      (!quality || result.quality === quality)
+    ).sort(compareCountries);
+  }
+
+  function refreshCountries() {
+    const selected = $('filter-country').value;
+    const counts = new Map();
+    for (const result of results) {
+      const country = countryOf(result);
+      counts.set(country, (counts.get(country) || 0) + 1);
+    }
+    const fragment = document.createDocumentFragment();
+    fragment.append(new Option(`Todos os países (${formatNumber(results.length)})`, ''));
+    const countries = [...counts.keys()].sort((a, b) => {
+      if (a === '—' || b === '—') return a === b ? 0 : a === '—' ? 1 : -1;
+      return collator.compare(a, b);
+    });
+    for (const country of countries) {
+      const label = country === '—' ? 'País não identificado' : country;
+      fragment.append(new Option(`${label} (${formatNumber(counts.get(country))})`, country));
+    }
+    $('filter-country').replaceChildren(fragment);
+    $('filter-country').value = counts.has(selected) ? selected : '';
+  }
+
+  function createResultRow(result) {
+    const row = document.createElement('tr');
+    let display = result.proxy.replace(/(\/\/)[^@]+@/, '$1***@').replace(/^([^:]+:[0-9]+):.*$/, '$1:***');
+    if (!display.includes('://') && display.includes('@')) display = '***@' + display.split('@').pop();
+    for (const value of [display, result.status, result.quality, result.ip, countryOf(result) === '—' ? 'Não identificado' : result.country, result.city, result.ms == null ? '—' : result.ms + ' ms']) {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      row.append(cell);
+    }
+    row.children[1].className = result.status === 'Online' ? 'green' : 'red';
+    row.children[2].className = { Bom: 'green', 'Médio': 'yellow', Ruim: 'red' }[result.quality];
+    return row;
+  }
+
+  function renderResults() {
+    const onlineCount = results.filter(result => result.status === 'Online').length;
+    const visible = filteredResults();
+    const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+    page = Math.min(page, pages);
+    const offset = (page - 1) * PAGE_SIZE;
+    const fragment = document.createDocumentFragment();
+    for (const result of visible.slice(offset, offset + PAGE_SIZE)) fragment.append(createResultRow(result));
+    if (!visible.length) {
+      const row = document.createElement('tr');
+      const cell = document.createElement('td');
+      cell.colSpan = 7;
+      cell.className = 'empty';
+      cell.textContent = running ? 'Nenhum resultado para estes filtros até o momento...' : 'Nenhum resultado para estes filtros.';
+      row.append(cell);
+      fragment.append(row);
+    }
+    $('results').replaceChildren(fragment);
+    $('online').textContent = formatNumber(onlineCount);
+    $('offline').textContent = formatNumber(results.length - onlineCount);
+    for (const [id, quality] of [['good', 'Bom'], ['medium', 'Médio'], ['bad', 'Ruim']]) {
+      $(id).textContent = formatNumber(results.filter(result => result.quality === quality).length);
+    }
+    $('all-count').textContent = formatNumber(results.length);
+    $('online-count').textContent = formatNumber(onlineCount);
+    $('offline-count').textContent = formatNumber(results.length - onlineCount);
+    const hasOnline = visible.some(result => result.status === 'Online');
+    $('export').disabled = $('copy').disabled = !hasOnline;
+    $('download-filtered').disabled = !visible.length;
+    $('visible-count').textContent = `${formatNumber(visible.length)} resultados nos filtros · ${formatNumber(results.length)} verificados`;
+    $('page-info').textContent = `Página ${formatNumber(page)} de ${formatNumber(pages)}`;
+    $('previous-page').disabled = page <= 1;
+    $('next-page').disabled = page >= pages;
+    $('country-heading').setAttribute('aria-sort', $('sort-country').value === 'desc' ? 'descending' : 'ascending');
+  }
+
+  function changeFilters() {
+    page = 1;
+    $('copy-message').hidden = true;
+    renderResults();
+  }
+
+  function selectTab(tab) {
+    activeTab = tab;
+    for (const name of tabs) {
+      const button = $('tab-' + name);
+      button.setAttribute('aria-selected', String(name === tab));
+      button.tabIndex = name === tab ? 0 : -1;
+    }
+    $('results-panel').setAttribute('aria-labelledby', 'tab-' + tab);
+    changeFilters();
+  }
+
+  for (const name of tabs) {
+    $('tab-' + name).onclick = () => selectTab(name);
+    $('tab-' + name).onkeydown = event => {
+      let next;
+      const index = tabs.indexOf(name);
+      if (event.key === 'ArrowLeft') next = tabs[(index + tabs.length - 1) % tabs.length];
+      else if (event.key === 'ArrowRight') next = tabs[(index + 1) % tabs.length];
+      else if (event.key === 'Home') next = tabs[0];
+      else if (event.key === 'End') next = tabs[tabs.length - 1];
+      else return;
+      event.preventDefault();
+      selectTab(next);
+      $('tab-' + next).focus();
+    };
+  }
+  for (const id of ['sort-country', 'filter-country', 'filter-quality']) $(id).onchange = changeFilters;
+  $('previous-page').onclick = () => { if (page > 1) { page--; renderResults(); } };
+  $('next-page').onclick = () => { page++; renderResults(); };
+
+  $('start').onclick = async () => {
+    if (running) return;
+    const rows = readInput();
+    if (!rows.length) {
+      $('message').textContent = 'Informe pelo menos uma proxy.';
+      return;
+    }
+    const protocol = $('protocol').value;
+    results = [];
+    running = true;
+    page = 1;
+    $('filter-country').value = '';
+    $('filter-quality').value = '';
+    $('copy-message').textContent = '';
+    $('copy-message').hidden = true;
+    $('total').textContent = formatNumber(rows.length);
+    $('start').disabled = true;
+    $('proxies').disabled = $('file').disabled = $('protocol').disabled = true;
+    $('progress').max = rows.length;
+    $('progress').value = 0;
+    refreshCountries();
+    selectTab('all');
+    try {
+      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+        $('message').textContent = `Testando ${formatNumber(results.length)}/${formatNumber(rows.length)}...`;
+        const response = await fetch('/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ proxies: rows.slice(i, i + BATCH_SIZE), protocol })
+        });
+        if (!response.ok) throw new Error('Falha no teste');
+        for (const result of await response.json()) {
+          result.exportProxy = result.proxy.includes('://') ? result.proxy : protocol + '://' + result.proxy.replace(/^([^:]+):([0-9]+):([^:]+):(.+)$/, (_, host, port, user, password) => encodeURIComponent(user) + ':' + encodeURIComponent(password) + '@' + host + ':' + port);
+          results.push(result);
+        }
+        $('progress').value = results.length;
+        refreshCountries();
+        renderResults();
+      }
+      $('message').textContent = `Teste concluído: ${formatNumber(results.length)} proxies verificadas.`;
+    } catch {
+      $('message').textContent = 'Falha no backend. Resultados parciais mantidos.';
+    } finally {
+      running = false;
+      $('start').disabled = false;
+      $('proxies').disabled = $('file').disabled = $('protocol').disabled = false;
+      renderResults();
+    }
+  };
+
+  function proxyAddress(proxy) {
+    const value = proxy.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+    const address = value.slice(value.lastIndexOf('@') + 1);
+    const match = address.match(/^(\[[^\]]+\]|[^:/?#]+):(\d+)(?::.*|\/)?$/);
+    if (!match) throw new Error('Endereço de proxy inválido');
+    return match[1] + ':' + match[2];
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+    } catch {}
+    const field = document.createElement('textarea');
+    const focused = document.activeElement;
+    field.value = text;
+    field.readOnly = true;
+    field.style.position = 'fixed';
+    field.style.left = '-9999px';
+    document.body.append(field);
+    field.select();
+    try {
+      if (!document.execCommand('copy')) throw new Error('Cópia indisponível');
+    } finally {
+      field.remove();
+      focused?.focus({ preventScroll: true });
+    }
+  }
+
+  $('copy').onclick = async () => {
+    try {
+      const addresses = [...new Set(filteredResults().filter(result => result.status === 'Online').map(result => proxyAddress(result.proxy)))];
+      if (!addresses.length) return;
+      await copyToClipboard(addresses.join('\n'));
+      $('copy-message').textContent = `${formatNumber(addresses.length)} ${addresses.length === 1 ? 'proxy online copiada' : 'proxies online copiadas'} no formato IP:PORTA, conforme os filtros.`;
+    } catch {
+      $('copy-message').textContent = 'Não foi possível copiar as proxies. Tente novamente.';
+    }
+    $('copy-message').hidden = false;
+  };
+
+  function downloadResults(items, kind) {
+    if (!items.length) return;
+    const slug = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const country = $('filter-country').value;
+    const name = ['proxies', kind, country === '—' ? 'pais-nao-identificado' : slug(country), slug($('filter-quality').value)].filter(Boolean).join('-');
+    const cell = value => String(value).replace(/[\t\r\n]+/g, ' ');
+    const lines = ['Proxy\tStatus\tPaís', ...items.map(result => [
+      result.exportProxy,
+      result.status,
+      countryOf(result) === '—' ? 'País não identificado' : countryOf(result)
+    ].map(cell).join('\t'))];
+    const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name + '.txt';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  $('export').onclick = () => downloadResults(filteredResults().filter(result => result.status === 'Online'), 'online');
+  $('download-filtered').onclick = () => downloadResults(filteredResults(), activeTab === 'all' ? 'filtradas' : activeTab);
+</script>
+</body>
+</html>
